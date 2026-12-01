@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
+from custom_components.c2_pm5.const import WORKOUT_TYPE
 from custom_components.c2_pm5.memory_record import StoredWorkout
 from custom_components.c2_pm5.workout_recorder import WorkoutRecorder
 
@@ -58,6 +59,49 @@ class WorkoutRecorderTests(TestCase):
         delay, callback = self.loop.call_later.call_args.args
         self.assertEqual(delay, 4)
         callback()
+
+    def test_six_programmed_intervals_with_rests_save_one_workout(self):
+        start = _RECEIVED - 70
+        workout_type = WORKOUT_TYPE[6]
+        for index in range(6):
+            elapsed = 12 * index + 1
+            distance = 3 + 30 * index
+            self.recorder.receive(
+                {**status(elapsed, distance, 4), "0031_workout_type": workout_type},
+                start + elapsed,
+            )
+            elapsed += 9
+            distance += 27
+            self.recorder.receive(status(elapsed, distance, 3), start + elapsed)
+            totals = (10, 30) if index < 5 else (elapsed, distance)
+            self.recorder.receive(
+                {**summary(*totals), "0039_workout_type": workout_type}, start + elapsed
+            )
+            self.assertTrue(self.recorder.recording)
+            self.loop.call_later.assert_not_called()
+        self.recorder.receive(status(70, 180, 10), _RECEIVED)
+        self.recorder.receive({**additional(), "003a_split_interval_count": 6}, _RECEIVED)
+        self.expire_summary_grace()
+
+        [workout] = self.saved
+        self.assertEqual((workout["elapsed_seconds"], workout["distance_m"]), (70, 180))
+        self.assertEqual(workout["interval_count"], 6)
+        self.assertEqual(workout["pm5_log_time"], _TIME)
+
+    def test_programmed_interval_piece_counters_can_reset_across_rest(self):
+        workout_type = WORKOUT_TYPE[8]
+        start = _RECEIVED - 20
+        self.recorder.receive({**status(1, 3, 4), "0031_workout_type": workout_type}, start + 1)
+        self.recorder.receive(status(10, 30, 4), start + 10)
+        self.recorder.receive(status(0, 0, 3), start + 10)
+        self.recorder.receive({**status(1, 3, 6), "0031_workout_type": workout_type}, start + 11)
+        self.recorder.receive(status(10, 30, 10), _RECEIVED)
+        self.recorder.receive({**summary(20, 60), "0039_workout_type": workout_type}, _RECEIVED)
+        self.expire_summary_grace()
+
+        [workout] = self.saved
+        self.assertEqual((workout["elapsed_seconds"], workout["distance_m"]), (20, 60))
+        self.assertEqual([sample["distance_m"] for sample in workout["samples"]], [3, 30, 33, 60])
 
     def test_memory_respects_pm_local_time_and_rejects_unresolvable_minutes(self):
         for local in (

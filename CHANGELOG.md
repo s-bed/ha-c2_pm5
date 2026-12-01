@@ -2,6 +2,7 @@
 
 ## 2026.11.1
 
+- Save programmed PM5 intervals as one workout through work and rest. Combine separately recorded **Ready to upload** intervals from Workout history into one FIT activity with laps and the observed rest gaps.
 - Connect immediately when a configured PM5 reappears. Debug logs show the connection attempts, first workout status, recording start, and save.
 - Log the reason for Bluetooth teardown and whether the adapter confirms disconnection.
 - Enable sensors for saved workout metrics by default. Additional PM5 sensors are available from the device's entity list.

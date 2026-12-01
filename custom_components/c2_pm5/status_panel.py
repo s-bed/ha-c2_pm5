@@ -1,5 +1,6 @@
 """Authenticated Home Assistant sidebar for rowing status and workout files."""
 
+import asyncio
 from base64 import b64encode
 from pathlib import Path
 from uuid import UUID
@@ -78,12 +79,37 @@ async def async_setup_panel(hass, get_devices, manager) -> None:
                 },
             )
 
+    @websocket_api.websocket_command(
+        {
+            "type": f"{DOMAIN}/workouts/combine",
+            vol.Required("interval_ids"): [_workout_id],
+            vol.Optional("duplicate_ids", default=list): [_workout_id],
+            vol.Optional("adjust_overlaps", default=False): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def combine_workouts(hass, connection, message):
+        try:
+            workout = await asyncio.shield(hass.async_create_task(
+                manager.async_combine_intervals(
+                    message["interval_ids"], message["duplicate_ids"], message["adjust_overlaps"]
+                ),
+                "Combine saved PM5 intervals",
+            ))
+        except WorkoutError as err:
+            connection.send_error(message["id"], "combine_failed", str(err))
+        else:
+            options = manager.workout_options(workout["address"])
+            workout["default_garmin_account"] = options.get(CONF_GARMIN_ACCOUNT)
+            connection.send_result(message["id"], workout)
+
     url = "/c2_pm5_static/c2-pm5-panel.js"
     path = Path(__file__).parent / "frontend" / "c2-pm5-panel.js"
     await hass.http.async_register_static_paths(
         [StaticPathConfig(url, str(path), False)]
     )
-    for command in (status, list_workouts, download_workout):
+    for command in (status, list_workouts, download_workout, combine_workouts):
         websocket_api.async_register_command(hass, command)
     await panel_custom.async_register_panel(
         hass,

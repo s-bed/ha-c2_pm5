@@ -91,7 +91,9 @@ WORKOUT_TYPE = {
     10: "Fixed calorie (splits)",
     11: "Fixed watt-minute (splits)",
     12: "Fixed calorie interval",
+    13: "Fixed watt-minute interval",
 }
+INTERVAL_WORKOUT_TYPES = frozenset(WORKOUT_TYPE[index] for index in (6, 7, 8, 9, 12, 13))
 
 INTERVAL_TYPE = {
     0: "Time",

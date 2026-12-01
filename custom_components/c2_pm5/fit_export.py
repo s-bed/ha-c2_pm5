@@ -108,6 +108,12 @@ def encode_workout(workout: dict, time_zone: str) -> bytes:
     if workout.get("pm5_log_date") is not None:
         # The PM measured the final distance even if we missed the live stream.
         records_by_time.setdefault(end, {})["distance"] = distance
+    laps = workout.get("laps", [])
+    lap_distance = 0
+    for lap in laps:
+        lap_distance += lap["distance_m"]
+        fields = records_by_time.setdefault(_timestamp(lap["end_time"]), {})
+        fields["distance"] = max(fields.get("distance", 0), lap_distance)
     if not records_by_time:
         raise ValueError("Workout has no recorded measurements in its time range.")
 
@@ -223,8 +229,21 @@ def encode_workout(workout: dict, time_zone: str) -> bytes:
     if calories is not None:
         summary["total_calories"] = round(calories)
 
-    write("LAP", **summary)
-    write("SESSION", **summary, first_lap_index=0, num_laps=1)
+    for index, lap in enumerate(laps):
+        write(
+            "LAP",
+            message_index=index,
+            timestamp=_timestamp(lap["end_time"]),
+            start_time=_timestamp(lap["start_time"]),
+            total_elapsed_time=lap["elapsed_seconds"],
+            total_timer_time=lap["timer_seconds"],
+            total_distance=lap["distance_m"],
+            sport=summary["sport"],
+            sub_sport=summary["sub_sport"],
+        )
+    if not laps:
+        write("LAP", **summary)
+    write("SESSION", **summary, first_lap_index=0, num_laps=len(laps) or 1)
     utc_offset = datetime.fromtimestamp(
         workout["end_time"], ZoneInfo(time_zone)
     ).utcoffset()

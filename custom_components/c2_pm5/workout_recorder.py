@@ -14,13 +14,16 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from .const import WORKOUT_TYPE
+from .const import INTERVAL_WORKOUT_TYPES, WORKOUT_TYPE
 
 if TYPE_CHECKING:
     from .memory_record import StoredWorkout
 
 _LOGGER = logging.getLogger(__name__)
 _ACTIVE_STATES = range(1, 10)
+_INTERVAL_STATES = range(3, 10)
+_INTERVAL_REST_STATES = (3, 8, 9)
+_INTERVAL_WORK_STATES = (4, 5, 6, 7)
 _FINISHED_STATES = (10, 11, 12)
 _RESET_STATES = (0, 13)
 _SAMPLE_GAP_SECONDS = 5
@@ -50,6 +53,7 @@ _SUMMARY_FIELDS = {
 _ADDITIONAL_SUMMARY_FIELDS = {
     "003a_avg_power_w": "avg_power_w",
     "003a_total_calories": "total_calories",
+    "003a_split_interval_count": "interval_count",
 }
 _LIVE_AVERAGES = {
     "0032_avg_power_w": "avg_power_w",
@@ -117,6 +121,11 @@ class _Recording:
     summary_key: tuple[int, int] | None = None
     summary_only: bool = False
     additional_summary: dict | None = None
+    interval_workout: bool = False
+    last_state: int | None = None
+    elapsed_offset: float = 0
+    distance_offset: float = 0
+    pending_interval_summary: tuple[float, dict] | None = None
     metadata: dict = field(default_factory=dict)
     samples: dict[int, dict] = field(default_factory=dict)
 
@@ -231,11 +240,38 @@ class WorkoutRecorder:
         state = values["0031_workout_state_raw"]
         elapsed = values["0031_elapsed_time_s"]
         distance = values["0031_distance_m"]
+        workout_type = values.get("0031_workout_type")
         workout = self._workout
 
+        if workout and workout.interval_workout:
+            elapsed += workout.elapsed_offset
+            distance += workout.distance_offset
+            if (
+                self._finish_timer is None
+                and workout.last_state in _INTERVAL_REST_STATES
+                and state in _INTERVAL_WORK_STATES
+                and workout_type == workout.metadata.get("workout_type")
+                and elapsed + 1 < workout.elapsed
+            ):
+                # Keep totals continuous when a work interval restarts the piece counters.
+                workout.elapsed_offset = workout.elapsed
+                elapsed = workout.elapsed_offset + values["0031_elapsed_time_s"]
+                if distance < workout.distance:
+                    workout.distance_offset = workout.distance
+                    distance = workout.distance_offset + values["0031_distance_m"]
+                workout.pending_interval_summary = None
+
         if state in _ACTIVE_STATES:
+            type_changed = (
+                workout and workout.interval_workout and workout_type is not None
+                and workout.metadata.get("workout_type") not in (None, workout_type)
+            )
+            interval_rest = (
+                workout and workout.interval_workout and state in _INTERVAL_REST_STATES
+            )
             if workout and (
-                self._finish_timer is not None or elapsed + 1 < workout.elapsed
+                self._finish_timer is not None or type_changed
+                or (elapsed + 1 < workout.elapsed and not interval_rest)
             ):
                 if (
                     workout.summary_key is not None
@@ -245,13 +281,14 @@ class WorkoutRecorder:
                     return
                 self.finish()
                 workout = None
+                elapsed = values["0031_elapsed_time_s"]
+                distance = values["0031_distance_m"]
             if workout is None:
                 if elapsed <= 0 or distance <= 0:
                     return
                 workout = self._workout = _Recording(
                     now - elapsed, partial=elapsed > _SAMPLE_GAP_SECONDS
                 )
-                workout.metadata["workout_type"] = values.get("0031_workout_type")
                 _LOGGER.info(
                     "PM5 recording started (%s): first active status %.2f s, %.1f m",
                     self._address, elapsed, distance,
@@ -261,10 +298,17 @@ class WorkoutRecorder:
         elif state in _RESET_STATES:
             if not workout.finished:
                 self._schedule_finish()
+                self._accept_interval_summary(workout, now)
             return
         elif state not in _FINISHED_STATES:
             return
 
+        workout.interval_workout |= (
+            state in _INTERVAL_STATES or workout_type in INTERVAL_WORKOUT_TYPES
+        )
+        if workout.metadata.get("workout_type") is None:
+            workout.metadata["workout_type"] = workout_type
+        workout.last_state = state
         self._clear_disconnect_timer()
         if workout.summary_key is None and elapsed >= workout.elapsed:
             if workout.elapsed and elapsed - workout.elapsed > _SAMPLE_GAP_SECONDS:
@@ -275,11 +319,15 @@ class WorkoutRecorder:
         if state in _FINISHED_STATES:
             workout.finished = True
             self._schedule_finish()
+            self._accept_interval_summary(workout, now)
 
     def _live_metrics(self, workout: _Recording, values: dict) -> None:
         for prefix, fields in _STATUS_FIELDS.items():
             elapsed = values.get(f"{prefix}_elapsed_time_s")
-            if elapsed is None or abs(elapsed - workout.elapsed) > _SAMPLE_GAP_SECONDS:
+            if elapsed is None:
+                continue
+            elapsed += workout.elapsed_offset
+            if abs(elapsed - workout.elapsed) > _SAMPLE_GAP_SECONDS:
                 continue
             if workout.summary_key is not None and elapsed > workout.elapsed:
                 continue
@@ -362,6 +410,17 @@ class WorkoutRecorder:
             isfinite(elapsed) and elapsed > 0 and isfinite(distance) and distance > 0
         ):
             return
+        workout = self._workout
+        end = _recent_end_minute(key, now, self._zone)
+        summary_type = values.get("0039_workout_type")
+        if (
+            workout and workout.interval_workout and self._finish_timer is None
+            and (summary_type is None or summary_type in INTERVAL_WORKOUT_TYPES)
+        ):
+            # A summary in a work/rest state is provisional until the PM ends the workout.
+            if self._matches_live(workout, elapsed, distance, now, end):
+                workout.pending_interval_summary = now, values
+            return
         identity = summary_identity(self._address, *key, elapsed, distance)
         candidates = self._pending_for_minute(key)
         if any(
@@ -380,8 +439,6 @@ class WorkoutRecorder:
             for row in candidates:
                 row.additional_summary = None
             return
-        workout = self._workout
-        end = _recent_end_minute(key, now, self._zone)
         if (
             workout is None or workout.summary_key is not None
             or not self._matches_live(workout, elapsed, distance, now, end)
@@ -427,6 +484,17 @@ class WorkoutRecorder:
             workout.additional_summary = self._recent_additional(key, now)
         self._pending_additional = None
 
+    def _accept_interval_summary(self, workout: _Recording, now: float) -> None:
+        pending, workout.pending_interval_summary = workout.pending_interval_summary, None
+        if pending is None or not 0 <= now - pending[0] <= _SUMMARY_GRACE_SECONDS:
+            return
+        received, values = pending
+        end = _recent_end_minute(_log_key(values, "0039"), received, self._zone)
+        if self._matches_live(
+            workout, values["0039_elapsed_time_s"], values["0039_distance_m"], now, end
+        ):
+            self._summary(values, received)
+
     def _finish_recovered(self) -> None:
         if self._recovery_timer is not None:
             self._recovery_timer.cancel()
@@ -467,6 +535,10 @@ class WorkoutRecorder:
             workout.metadata.update(pm5_log_date=date, pm5_log_time=time)
             if workout.additional_summary:
                 workout.metadata.update(workout.additional_summary)
+        if not (
+            workout.interval_workout or workout.metadata.get("workout_type") in INTERVAL_WORKOUT_TYPES
+        ):
+            workout.metadata.pop("interval_count", None)
         if workout.summary_only:
             workout.metadata["summary_only"] = True
         samples = [

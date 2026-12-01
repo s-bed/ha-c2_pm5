@@ -22,6 +22,7 @@ from .garmin_upload import (
     garmin_account,
     garmin_account_ready,
 )
+from .workout_intervals import combine_intervals, overlapping_workouts
 from .workout_recorder import compatible_memory_workout_type, matches_memory_totals, summary_identity
 
 _LOGGER = logging.getLogger(__name__)
@@ -164,6 +165,7 @@ class WorkoutManager:
         self._workouts: dict[str, dict] = {}
         self._unsaved: dict[str, dict] = {}
         self._summary_keys: set[tuple] = set()
+        self._combined_sources: set[str] = set()
         self._lock = asyncio.Lock()
         self.last_error: str | None = None
 
@@ -171,6 +173,10 @@ class WorkoutManager:
         self._workouts, self.last_error = await self.hass.async_add_executor_job(
             self._load_summaries
         )
+        self._combined_sources = {
+            source for workout in self._workouts.values()
+            for source in workout.get("combined_sources", ())
+        }
         self._summary_keys = {
             key
             for workout in self._workouts.values()
@@ -229,9 +235,12 @@ class WorkoutManager:
 
     def _get_summary(self, workout_id: str) -> dict:
         try:
-            return self._workouts[workout_id]
+            summary = self._workouts[workout_id]
         except KeyError as err:
             raise WorkoutError("Workout not found.") from err
+        if workout_id in self._combined_sources:
+            return dict(summary, status="combined")
+        return summary
 
     def get_summary(self, workout_id: str) -> dict:
         """Return the current saved review state for one workout."""
@@ -253,7 +262,49 @@ class WorkoutManager:
                 key=lambda workout: workout["start_time"],
                 reverse=True,
             )
+            if summary["workout_id"] not in self._combined_sources
         ]
+
+    async def async_combine_intervals(
+        self, interval_ids: list[str], duplicate_ids: list[str], adjust_overlaps: bool
+    ) -> dict:
+        """Replace selected ready entries in history with one uploadable workout."""
+        source_ids = interval_ids + duplicate_ids
+        if not interval_ids or len(source_ids) < 2 or len(source_ids) != len(set(source_ids)):
+            raise WorkoutError("Select at least two distinct workouts and count at least one interval.")
+        async with self._lock:
+            sources = [self._get_summary(workout_id) for workout_id in source_ids]
+            if any(row["status"] != "ready" or row.get("combined_sources") for row in sources):
+                raise WorkoutError("Choose individual workouts that are ready to upload.")
+            if len({row["address"].upper() for row in sources}) != 1:
+                raise WorkoutError("Choose workouts recorded on the same PM5.")
+
+            intervals = sorted(sources[:len(interval_ids)], key=lambda row: row["start_time"])
+            for duplicate in sources[len(interval_ids):]:
+                if not any(overlapping_workouts(duplicate, interval) for interval in intervals):
+                    raise WorkoutError("A duplicate must overlap an interval you are counting.")
+            if not adjust_overlaps and any(
+                overlapping_workouts(first, second)
+                for first, second in zip(intervals, intervals[1:])
+            ):
+                raise WorkoutError("Some intervals overlap. Mark duplicates or use interval order.")
+
+            rows = [await self.async_get_workout(row["workout_id"]) for row in intervals]
+            combined = combine_intervals(rows, source_ids)
+            samples = combined.pop("samples")
+            workout_id = combined["workout_id"]
+            try:
+                await self.hass.async_add_executor_job(
+                    self._write_recording, workout_id, combined, samples
+                )
+            except (OSError, ValueError) as err:
+                raise WorkoutError("The combined workout could not be saved.") from err
+
+            self._combined_sources.update(source_ids)
+            self._workouts[workout_id] = dict(combined, status="ready", error=None, upload_attempt=0)
+            for updated in (*source_ids, workout_id):
+                async_dispatcher_send(self.hass, SIGNAL_WORKOUT_UPDATED, updated)
+            return self.get_summary(workout_id)
 
     def has_saved_summary(
         self, address: str, date: int, time: int, elapsed: float, distance: float
@@ -264,7 +315,10 @@ class WorkoutManager:
 
     def _reconcile(self, workout: dict) -> dict | None:
         """Prefer a known row's ID and its most detailed measurements."""
-        recordings = self._workouts | self._unsaved
+        recordings = {
+            key: row for key, row in (self._workouts | self._unsaved).items()
+            if not row.get("combined_sources")
+        }
         from_memory = workout.get("summary_source") == "memory"
         if "pm5_log_date" in workout:
             logged = [
@@ -438,6 +492,8 @@ class WorkoutManager:
                 return dict(summary)
             if summary["status"] == "kept_local":
                 raise WorkoutError("This workout was marked to be kept locally.")
+            if summary["status"] == "combined":
+                raise WorkoutError("Upload the combined workout from the history.")
             if summary["status"] == "needs_review" and (
                 not retry or upload_attempt != summary["upload_attempt"]
             ):

@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.c2_pm5 import PM5Coordinator
 from custom_components.c2_pm5.memory_record import StoredWorkout
-from custom_components.c2_pm5.workout_manager import WorkoutManager
+from custom_components.c2_pm5.workout_manager import WorkoutError, WorkoutManager
 from custom_components.c2_pm5.workout_recorder import WorkoutRecorder
 
 
@@ -71,6 +71,83 @@ class SummaryStorageTests(IsolatedAsyncioTestCase):
             self.hass.loop, self.address, "RowErg", self.manager.record
         )
         recorder.recover_memory(stored, self.now + 7 * 86400)
+
+    async def test_combine_six_ready_intervals_preserves_rest_and_local_workouts(self):
+        rows = []
+        for index in range(7):
+            start = self.now + 150 * index
+            row = self.capture(duration=120, distance=500)
+            row.update(
+                start_time=start, end_time=start + 120, partial=False,
+                samples=[{"timestamp": start + 120, "distance_m": 500, "heart_rate_bpm": 112}],
+            )
+            self.manager.record(row)
+            rows.append(row["workout_id"])
+        await self.hass.async_block_till_done()
+        kept = rows.pop()
+        await self.manager.async_keep_workout(kept)
+        with self.assertRaisesRegex(WorkoutError, "ready to upload"):
+            await self.manager.async_combine_intervals([rows[0], kept], [], False)
+
+        combined = await self.manager.async_combine_intervals(rows, [], False)
+        self.assertEqual(combined["status"], "ready")
+        self.assertEqual(combined["distance_m"], 3000)
+        self.assertEqual(combined["elapsed_seconds"], 870)
+        self.assertEqual(combined["timer_seconds"], 720)
+        self.assertEqual(combined["heart_rate_sample_count"], 6)
+        restarted = WorkoutManager(self.hass)
+        await restarted.async_initialize()
+        self.assertEqual(
+            {row["workout_id"]: row["status"] for row in restarted.list_workouts()},
+            {kept: "kept_local", combined["workout_id"]: "ready"},
+        )
+        with self.assertRaisesRegex(WorkoutError, "combined workout"):
+            await restarted.async_upload(rows[0])
+        fit = await restarted.async_export(combined["workout_id"])
+        messages, errors = Decoder(Stream.from_byte_array(bytearray(fit))).read()
+        self.assertFalse(errors)
+        self.assertEqual(len(messages["session_mesgs"]), 1)
+        self.assertEqual(messages["session_mesgs"][0]["num_laps"], 6)
+        self.assertEqual([lap["total_distance"] for lap in messages["lap_mesgs"]], [500] * 6)
+        self.assertEqual([row["distance"] for row in messages["record_mesgs"]], list(range(500, 3001, 500)))
+        self.assertEqual(len(messages["event_mesgs"]), 12)
+
+    async def test_combining_overlapping_rows_requires_a_choice(self):
+        full, duplicate = self.summary(), self.capture()
+        duplicate.update(partial=False, heart_rate_sample_count=0, samples=[], sample_count=0)
+        self.manager.record(full)
+        self.manager.record(duplicate)
+        await self.hass.async_block_till_done()
+        interval, repeat = full["workout_id"], duplicate["workout_id"]
+        with self.assertRaisesRegex(WorkoutError, "overlap"):
+            await self.manager.async_combine_intervals([interval, repeat], [], False)
+        self.assertEqual(len(self.manager.list_workouts()), 2)
+
+        combined = await self.manager.async_combine_intervals([interval], [repeat], False)
+        self.assertEqual(combined["distance_m"], full["distance_m"])
+        self.assertTrue(combined["summary_only"])
+        fit = await self.manager.async_export(combined["workout_id"])
+        messages, errors = Decoder(Stream.from_byte_array(bytearray(fit))).read()
+        self.assertFalse(errors)
+        self.assertEqual(messages["record_mesgs"][0]["distance"], full["distance_m"])
+
+    async def test_interval_order_keeps_durations_and_known_rest_after_an_overlap(self):
+        rows = []
+        for offset in (0, 40, 130):
+            start = self.now + offset
+            row = self.capture(duration=60, distance=200)
+            row.update(start_time=start, end_time=start + 60, samples=[])
+            self.manager.record(row)
+            rows.append(row["workout_id"])
+        await self.hass.async_block_till_done()
+
+        workout = await self.manager.async_combine_intervals(rows, [], True)
+        self.assertEqual(workout["elapsed_seconds"], 210)
+        self.assertEqual(workout["timer_seconds"], 180)
+        self.assertEqual(workout["distance_m"], 600)
+        self.assertEqual(
+            [lap["start_time"] - self.now for lap in workout["laps"]], [0, 60, 150]
+        )
 
     async def test_historical_memory_one_week_later_survives_restart_and_replay(self):
         self.recover_memory()

@@ -72,7 +72,9 @@ If the device is not discovered automatically:
 3. Row the workout, then press **Menu** on the PM5 to end it. Home Assistant saves it automatically. The page labels captures with missing portions as **Partial recording**.
 4. Select the workout and choose **Download FIT**, **Upload to Garmin**, or **Keep locally**. Upload uses the same `garmin_connect.upload_activity` action as King Smith and reuses your existing Garmin Connect account. [Garmin Connect upload action](https://github.com/cyberjunky/home-assistant-garmin_connect#garmin_connectupload_activity)
 
-The FIT activity includes rowing time, distance, pace, stroke rate, power, calories, and heart-rate samples when the PM5 reports them. It stores one lap for the full workout. Heart-rate gaps remain empty. Recordings are saved in Home Assistant and survive restarts.
+The FIT activity includes rowing time, distance, pace, stroke rate, power, calories, and heart-rate samples when the PM5 reports them. Heart-rate gaps remain empty. Recordings are saved in Home Assistant and survive restarts.
+
+Programmed PM5 intervals are recorded as one workout through work and rest. If a session was saved as separate rows, select a **Ready to upload** entry and choose **Combine intervals**. Review the preselected entries from that day and mark any overlapping duplicate **Already included**. If distinct intervals have overlapping timestamps, **Use interval order for overlapping timestamps** keeps their recorded durations and places them in start-time order. The combined workout stores one FIT lap per counted interval and preserves the observed gaps as rest. Entries marked **Kept locally** are excluded.
 
 For newly registered entities, Home Assistant enables sensors for saved workout metrics by default. You can enable additional sensors such as battery level, drag factor, and interval diagnostics from the PM5 device page. Workout recording uses Bluetooth data directly and works with any sensor selection.
 
