@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, EventOrigin, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.c2_pm5 import async_setup
 from custom_components.c2_pm5.config_flow import ConfigFlow
@@ -80,7 +81,9 @@ class WorkoutReviewTests(IsolatedAsyncioTestCase):
         self.uploads = []
 
         async def receive_upload(call):
-            self.assertEqual(Path(call.data["file_path"]).read_bytes()[8:12], b".FIT")
+            path = Path(call.data["file_path"])
+            self.assertTrue(path.resolve().is_relative_to(Path(self.hass.config.path("garmin_activities")).resolve()))
+            self.assertEqual(path.read_bytes()[8:12], b".FIT")
             self.uploads.append(dict(call.data))
 
         self.hass.services.async_register(
@@ -90,9 +93,8 @@ class WorkoutReviewTests(IsolatedAsyncioTestCase):
         self.manager = self.hass.data[DOMAIN]["workout_manager"]
         self.notifications = self.hass.data[DOMAIN]["workout_notifications"]
 
-    async def _record(self):
+    async def _record(self, start=1_700_000_000):
         workout_id = str(uuid4())
-        start = 1_700_000_000
         self.manager.record(
             {
                 "workout_id": workout_id,
@@ -108,6 +110,26 @@ class WorkoutReviewTests(IsolatedAsyncioTestCase):
         )
         await self.hass.async_block_till_done()
         return workout_id
+
+    async def test_combined_workout_can_retry_with_an_allowed_upload_copy(self):
+        intervals = [await self._record(), await self._record(1_700_000_150)]
+        combined = await self.manager.async_combine_intervals(intervals, [], False)
+        workout_id = combined["workout_id"]
+        with patch(
+            "custom_components.c2_pm5.workout_manager.async_upload_workout",
+            side_effect=HomeAssistantError("Garmin connection dropped"),
+        ) as fail_upload, self.assertLogs("custom_components.c2_pm5.workout_manager", "WARNING"):
+            with self.assertRaisesRegex(WorkoutError, "Check Garmin"):
+                await self.manager.async_upload(workout_id, self.sensor.entity_id)
+        failed_path = fail_upload.await_args.args[1]
+        self.assertFalse(failed_path.exists())
+        self.assertEqual(self.manager.get_summary(workout_id)["status"], "needs_review")
+
+        result = await self.manager.async_upload(workout_id, retry=True, upload_attempt=1)
+        self.assertEqual(result["status"], "uploaded")
+        [upload] = self.uploads
+        self.assertEqual(upload["entity_id"], self.sensor.entity_id)
+        self.assertFalse(Path(upload["file_path"]).exists())
 
     async def _enable_review(self):
         self.monitor.options = {

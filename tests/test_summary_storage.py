@@ -107,8 +107,15 @@ class SummaryStorageTests(IsolatedAsyncioTestCase):
         messages, errors = Decoder(Stream.from_byte_array(bytearray(fit))).read()
         self.assertFalse(errors)
         self.assertEqual(len(messages["session_mesgs"]), 1)
-        self.assertEqual(messages["session_mesgs"][0]["num_laps"], 6)
-        self.assertEqual([lap["total_distance"] for lap in messages["lap_mesgs"]], [500] * 6)
+        session = messages["session_mesgs"][0]
+        laps = messages["lap_mesgs"]
+        self.assertEqual(session["num_laps"], 6)
+        self.assertEqual([lap["total_distance"] for lap in laps], [500] * 6)
+        self.assertEqual([lap["total_elapsed_time"] for lap in laps], [150] * 5 + [120])
+        self.assertEqual(sum(lap["total_elapsed_time"] for lap in laps), session["total_elapsed_time"])
+        self.assertEqual(sum(lap["total_timer_time"] for lap in laps), session["total_timer_time"])
+        for previous, following in zip(laps, laps[1:]):
+            self.assertEqual(previous["timestamp"], following["start_time"])
         self.assertEqual([row["distance"] for row in messages["record_mesgs"]], list(range(500, 3001, 500)))
         self.assertEqual(len(messages["event_mesgs"]), 12)
 

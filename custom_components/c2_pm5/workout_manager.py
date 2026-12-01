@@ -9,7 +9,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -162,6 +162,7 @@ class WorkoutManager:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self._directory = Path(hass.config.path(".storage", f"{DOMAIN}_workouts"))
+        self._garmin_directory = Path(hass.config.path("garmin_activities", DOMAIN))
         self._workouts: dict[str, dict] = {}
         self._unsaved: dict[str, dict] = {}
         self._summary_keys: set[tuple] = set()
@@ -478,6 +479,12 @@ class WorkoutManager:
         )
         self._workouts[workout_id].update(state)
 
+    async def _remove_upload_copy(self, path: Path) -> None:
+        try:
+            await self.hass.async_add_executor_job(path.unlink, True)
+        except OSError:
+            _LOGGER.warning("Could not remove temporary PM5 upload %s", path, exc_info=True)
+
     async def async_upload(
         self,
         workout_id: str,
@@ -518,7 +525,8 @@ class WorkoutManager:
                 raise WorkoutError("Select an available Garmin Connect account.")
 
             fit = await self.async_export(workout_id)
-            path = self._directory / f"{workout_id}.fit"
+            # Garmin Connect accepts upload files under garmin_activities/.
+            path = self._garmin_directory / f"{workout_id}-{uuid4().hex}.fit"
             attempt = {
                 "status": "uploading",
                 "error": None,
@@ -528,7 +536,11 @@ class WorkoutManager:
             try:
                 await self.hass.async_add_executor_job(_atomic_write, path, fit)
                 await self._save_upload_state(workout_id, attempt)
+            except asyncio.CancelledError:
+                await self._remove_upload_copy(path)
+                raise
             except OSError as err:
+                await self._remove_upload_copy(path)
                 raise WorkoutError(
                     "The upload could not be prepared in local storage."
                 ) from err
@@ -548,6 +560,8 @@ class WorkoutManager:
                 workout_id, dict(attempt, status="needs_review", error=_UNCERTAIN)
             )
             raise WorkoutError(_UNCERTAIN) from err
+        finally:
+            await self._remove_upload_copy(path)
 
         await self._finish_upload(workout_id, dict(attempt, status="uploaded"))
         return dict(self._get_summary(workout_id))
