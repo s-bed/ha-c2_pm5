@@ -105,6 +105,15 @@ def encode_workout(workout: dict, time_zone: str) -> bytes:
         fields = _record_fields(sample)
         if start <= timestamp <= end and fields:
             records_by_time.setdefault(timestamp, {}).update(fields)
+    if workout.get("pm5_log_date") is not None:
+        # The PM measured the final distance even if we missed the live stream.
+        records_by_time.setdefault(end, {})["distance"] = distance
+    laps = workout.get("laps", [])
+    lap_distance = 0
+    for lap in laps:
+        lap_distance += lap["distance_m"]
+        fields = records_by_time.setdefault(_timestamp(lap["end_time"]), {})
+        fields["distance"] = max(fields.get("distance", 0), lap_distance)
     if not records_by_time:
         raise ValueError("Workout has no recorded measurements in its time range.")
 
@@ -150,6 +159,33 @@ def encode_workout(workout: dict, time_zone: str) -> bytes:
                 },
             )
         )
+    lap_elapsed_ms = 0
+    for index, lap in enumerate(laps):
+        final = index == len(laps) - 1
+        # Include the rest after each interval in that lap's elapsed time. FIT
+        # laps cover the session continuously while the timer stays paused.
+        lap_end = workout["end_time"] if final else laps[index + 1]["start_time"]
+        elapsed_to_end = elapsed if final else lap_end - workout["start_time"]
+        elapsed_to_end_ms = round(elapsed_to_end * 1000)
+        timestamp = _timestamp(lap_end)
+        timeline.append(
+            (
+                timestamp,
+                3 if final else -1,
+                "LAP",
+                {
+                    "message_index": index,
+                    "timestamp": timestamp,
+                    "start_time": _timestamp(lap["start_time"]),
+                    "total_elapsed_time": (elapsed_to_end_ms - lap_elapsed_ms) / 1000,
+                    "total_timer_time": lap["timer_seconds"],
+                    "total_distance": lap["distance_m"],
+                    "sport": "fitness_equipment",
+                    "sub_sport": "indoor_rowing",
+                },
+            )
+        )
+        lap_elapsed_ms = elapsed_to_end_ms
     for _, _, kind, fields in sorted(timeline, key=lambda item: (item[0], item[1])):
         write(kind, **fields)
 
@@ -220,8 +256,9 @@ def encode_workout(workout: dict, time_zone: str) -> bytes:
     if calories is not None:
         summary["total_calories"] = round(calories)
 
-    write("LAP", **summary)
-    write("SESSION", **summary, first_lap_index=0, num_laps=1)
+    if not laps:
+        write("LAP", **summary)
+    write("SESSION", **summary, first_lap_index=0, num_laps=len(laps) or 1)
     utc_offset = datetime.fromtimestamp(
         workout["end_time"], ZoneInfo(time_zone)
     ).utcoffset()
