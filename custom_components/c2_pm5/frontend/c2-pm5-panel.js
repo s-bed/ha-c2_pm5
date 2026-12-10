@@ -61,6 +61,8 @@ const styles = `
   #workout { padding: clamp(14px, 3vw, 22px); min-width: 0; }
   #workout .metrics { margin: 14px 0; }
   .actions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 16px; }
+  .interval-choices { display: grid; gap: 8px; margin-top: 12px; }
+  .interval-choice { justify-content: space-between; }
   .stack { display: grid; gap: 8px; }
   .notice { margin-top: 10px; font-size: .9rem; }
   .error { color: var(--error-color, #b74731); }
@@ -158,6 +160,7 @@ class Concept2Panel extends HTMLElement {
     this._workouts = [];
     this._accounts = [];
     this._accountSelections = new Map();
+    this._historyRevision = 0;
     this._workoutId = new URLSearchParams(window.location.search).get("workout");
     this._lastHistoryRefresh = 0;
     this._ref("menu").addEventListener("click", () => {
@@ -221,8 +224,10 @@ class Concept2Panel extends HTMLElement {
     if (this._historyLoading) return;
     this._historyLoading = true;
     this._lastHistoryRefresh = Date.now();
+    const revision = this._historyRevision;
     try {
       const response = await this._hass.callWS({ type: DOMAIN + "/workouts/list" });
+      if (revision !== this._historyRevision) return;
       this._historyError = response.storage_error;
       const signature = JSON.stringify(response);
       if (signature === this._historySignature) return;
@@ -334,6 +339,7 @@ class Concept2Panel extends HTMLElement {
   }
 
   _selectWorkout(id) {
+    if (id !== this._workoutId) this._intervalSelection = null;
     this._workoutId = id;
     for (const row of this._ref("workout-list").querySelectorAll("button")) {
       row.setAttribute("aria-pressed", String(row.dataset.workoutId === id));
@@ -349,6 +355,11 @@ class Concept2Panel extends HTMLElement {
 
     const title = element("h3", this._formatDate(workout.start_time));
     const monitor = element("p", workout.name || workout.address, "muted");
+    if (this._intervalSelection?.workoutId === workout.workout_id && workout.status === "ready") {
+      panel.replaceChildren(title, monitor);
+      this._renderIntervalSelection(panel, workout);
+      return;
+    }
     const metrics = element("dl", undefined, "metrics");
     metrics.append(
       metric("Elapsed time", duration(workout.elapsed_seconds)),
@@ -359,9 +370,21 @@ class Concept2Panel extends HTMLElement {
       metric("Avg. heart rate", number(workout.avg_heart_rate_bpm, "bpm")),
       metric("Max. heart rate", number(workout.max_heart_rate_bpm, "bpm")),
     );
+    if (workout.combined_sources) {
+      metrics.append(metric("Rowing time", duration(workout.timer_seconds)));
+      metrics.append(metric("Rest time", duration(workout.elapsed_seconds - workout.timer_seconds)));
+    }
     panel.replaceChildren(title, monitor, metrics);
-    if (workout.partial) {
-      panel.append(element("p", "Partial recording", "notice muted"));
+    if (workout.combined_sources) {
+      panel.append(element("p", `Combined from ${workout.combined_sources.length} saved workouts.`, "notice muted"));
+    } else if (workout.interval_count > 0) {
+      panel.append(element("p", `${workout.interval_count} ${workout.interval_count === 1 ? "interval" : "intervals"}`, "notice muted"));
+    }
+    if (workout.summary_only && workout.summary_source === "memory") {
+      panel.append(element("p", "Recovered from PM5 Memory · Summary only", "notice muted"));
+    } else if (workout.partial) {
+      const label = workout.summary_only ? "Partial recording · PM5 summary only" : "Partial recording";
+      panel.append(element("p", label, "notice muted"));
     }
     const heartRateSamples = workout.heart_rate_sample_count || 0;
     const sampleCount = workout.sample_count || 0;
@@ -387,7 +410,124 @@ class Concept2Panel extends HTMLElement {
       keep.disabled = Boolean(this._busy);
       actions.append(keep);
     }
+    if (workout.status === "ready" && !workout.combined_sources && this._readyIntervals(workout).length > 1) {
+      const combine = button("Combine intervals", () => this._selectIntervals(workout));
+      combine.disabled = Boolean(this._busy);
+      actions.append(combine);
+    }
     panel.append(actions);
+  }
+
+  _readyIntervals(workout) {
+    return this._workouts.filter((row) => row.status === "ready" && !row.combined_sources
+      && row.address.toUpperCase() === workout.address.toUpperCase());
+  }
+
+  _selectIntervals(workout) {
+    const day = (row) => new Date(row.start_time * 1000).toLocaleDateString(undefined, {
+      timeZone: this._hass.config?.time_zone,
+    });
+    this._intervalSelection = {
+      workoutId: workout.workout_id,
+      choices: new Map(this._readyIntervals(workout).map((row) => [
+        row.workout_id, day(row) === day(workout) ? "interval" : "skip",
+      ])),
+      adjustOverlaps: false,
+    };
+    this._actionNotice = null;
+    this._renderWorkout();
+  }
+
+  _renderIntervalSelection(panel, workout) {
+    const selection = this._intervalSelection;
+    const rows = this._readyIntervals(workout).reverse();
+    panel.append(element("p", "Choose the saved rows from this session.", "notice"));
+    const choices = element("div", undefined, "interval-choices");
+    const overlap = element("p", "Some selected rows overlap. Choose Already included for any row whose totals are covered by another.", "notice muted");
+    const adjustment = element("label", undefined, "line notice");
+    const adjust = element("input");
+    adjust.type = "checkbox";
+    adjust.checked = selection.adjustOverlaps;
+    adjust.disabled = Boolean(this._busy);
+    adjustment.append(adjust, element("span", "Use interval order for overlapping timestamps"));
+    const preview = element("p", undefined, "notice muted");
+    preview.setAttribute("role", "status");
+    const save = button("Save as one workout", () => {
+      const ids = (choice) => rows.filter((row) => selection.choices.get(row.workout_id) === choice)
+        .map((row) => row.workout_id);
+      this._combineIntervals(workout, ids("interval"), ids("duplicate"), selection.adjustOverlaps);
+    }, "primary");
+    const update = () => {
+      const intervals = rows.filter((row) => selection.choices.get(row.workout_id) === "interval");
+      const duplicates = rows.filter((row) => selection.choices.get(row.workout_id) === "duplicate");
+      const overlaps = intervals.some((row, index) => index > 0 && row.start_time < intervals[index - 1].end_time);
+      overlap.hidden = adjustment.hidden = !overlaps;
+      save.disabled = Boolean(this._busy) || intervals.length === 0
+        || intervals.length + duplicates.length < 2 || (overlaps && !selection.adjustOverlaps);
+      const distance = intervals.reduce((total, row) => total + row.distance_m, 0);
+      const rowing = intervals.reduce((total, row) => total + (row.timer_seconds ?? row.elapsed_seconds), 0);
+      preview.textContent = `${intervals.length} counted · ${number(distance, "m")} · ${duration(rowing)} rowing`;
+    };
+    for (const row of rows) {
+      const label = element("label", undefined, "line interval-choice");
+      const select = element("select");
+      select.add(new Option("Count as interval", "interval"));
+      select.add(new Option("Already included", "duplicate"));
+      select.add(new Option("Skip", "skip"));
+      select.value = selection.choices.get(row.workout_id) ?? "skip";
+      select.disabled = Boolean(this._busy);
+      select.addEventListener("change", () => {
+        selection.choices.set(row.workout_id, select.value);
+        update();
+      });
+      label.append(element("span", `${this._formatDate(row.start_time)} · ${number(row.distance_m, "m")} · ${duration(row.elapsed_seconds)}`), select);
+      choices.append(label);
+    }
+    adjust.addEventListener("change", () => {
+      selection.adjustOverlaps = adjust.checked;
+      update();
+    });
+    const cancel = button("Cancel", () => {
+      this._intervalSelection = this._actionNotice = null;
+      this._renderWorkout();
+    });
+    cancel.disabled = Boolean(this._busy);
+    const actions = element("div", undefined, "actions");
+    actions.append(save, cancel);
+    panel.append(choices, overlap, adjustment, preview, actions);
+    if (this._actionNotice?.id === workout.workout_id) {
+      const notice = element("p", this._actionNotice.text, this._actionNotice.error ? "notice error" : "notice");
+      notice.setAttribute("role", "status");
+      panel.append(notice);
+    }
+    update();
+  }
+
+  async _combineIntervals(workout, intervalIds, duplicateIds, adjustOverlaps) {
+    if (this._busy) return;
+    this._busy = true;
+    this._actionNotice = { id: workout.workout_id, text: "Saving combined workout…" };
+    this._renderWorkout();
+    try {
+      const combined = await this._hass.callWS({
+        type: DOMAIN + "/workouts/combine",
+        interval_ids: intervalIds,
+        duplicate_ids: duplicateIds,
+        adjust_overlaps: adjustOverlaps,
+      });
+      this._historyRevision++;
+      this._historySignature = null;
+      this._workouts = [combined, ...this._workouts.filter((row) => !combined.combined_sources.includes(row.workout_id))]
+        .sort((first, second) => second.start_time - first.start_time);
+      this._workoutId = combined.workout_id;
+      this._intervalSelection = this._actionNotice = null;
+    } catch (error) {
+      this._actionNotice = { id: workout.workout_id, text: errorMessage(error), error: true };
+    } finally {
+      this._busy = false;
+      this._lastHistoryRefresh = 0;
+      if (this.isConnected) this._renderWorkouts();
+    }
   }
 
   _addUploadControls(panel, actions, workout) {
