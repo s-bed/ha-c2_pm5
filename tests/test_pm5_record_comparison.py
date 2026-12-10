@@ -47,10 +47,15 @@ class PM5RecordComparisonTests(TestCase):
 
     def test_runtime_excludes_usb_only_and_unknown_record_types(self):
         raw = example_record()
-        for workout_type in (0, 3, 5, 7):
+        for workout_type in (0, 5, 7):
             raw[1] = workout_type
             with self.subTest(workout_type=workout_type), self.assertRaises(ValueError):
                 decode_stored_workout(response(raw))
+
+    def test_runtime_accepts_fixed_distance_with_five_splits(self):
+        row = decode_stored_workout(response(example_record()))
+        self.assertEqual(row.workout_type, "Fixed distance")
+        self.assertEqual((row.duration_s, row.distance_m, row.splits), (1607.3, 5500, 5))
 
     def test_known_headers_and_full_width_duration(self):
         for workout_type in (1, 3, 5):

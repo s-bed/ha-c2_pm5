@@ -80,7 +80,7 @@ For newly registered entities, Home Assistant enables sensors for saved workout 
 
 If Home Assistant receives only the finish, it saves the PM5's final totals and available averages as **Partial recording · PM5 summary only**.
 
-If Home Assistant missed even the finish, leave the PM5 idle when it next connects. The integration checks the latest workout in PM5 Memory and can recover a **Just Row** summary with its logged time, duration, and distance. Reconnect before finishing another workout, since the check reads only the newest entry. A missed row appears in the workout review list as **Recovered from PM5 Memory · Summary only**. If the row already has a recording, the integration keeps its live samples and Garmin review decision.
+If Home Assistant missed even the finish, leave the PM5 connected and idle. The integration checks the latest workout in PM5 Memory and can recover a **Just Row** or **Fixed distance** summary with its logged time, duration, and distance. Reconnect before finishing another workout if the PM5 was disconnected, since the check reads only the newest entry. A missed row appears in the workout review list as **Recovered from PM5 Memory · Summary only**. If the row already has a recording, the integration keeps its live samples and Garmin review decision.
 
 ### Default Garmin account and phone approval
 

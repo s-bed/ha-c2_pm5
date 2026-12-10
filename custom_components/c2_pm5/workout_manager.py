@@ -23,7 +23,7 @@ from .garmin_upload import (
     garmin_account_ready,
 )
 from .workout_intervals import combine_intervals, overlapping_workouts
-from .workout_recorder import compatible_memory_workout_type, matches_memory_totals, summary_identity
+from .workout_recorder import matches_memory_totals, matches_memory_workout_type, summary_identity
 
 _LOGGER = logging.getLogger(__name__)
 _UNCERTAIN = "The upload outcome is uncertain. Check Garmin before retrying."
@@ -54,8 +54,7 @@ def _matches_logged_memory(row: dict, workout: dict) -> bool:
         row.get("pm5_log_date") != workout["pm5_log_date"]
         or row.get("pm5_log_time") != workout["pm5_log_time"]
         or row["address"].upper() != workout["address"].upper()
-        or not compatible_memory_workout_type(row.get("workout_type"))
-        or not compatible_memory_workout_type(workout.get("workout_type"))
+        or not matches_memory_workout_type(row.get("workout_type"), workout.get("workout_type"))
     ):
         return False
     saved_address = row.get("pm5_memory_address")
@@ -83,7 +82,7 @@ def _matches_capture(capture: dict, summary: dict) -> bool:
     earliest_end, latest_end = minute - 30, minute + 90
     from_memory = summary.get("summary_source") == "memory"
     if from_memory:
-        if not compatible_memory_workout_type(capture.get("workout_type")):
+        if not matches_memory_workout_type(capture.get("workout_type"), summary.get("workout_type")):
             return False
         same_totals = matches_memory_totals(
             capture["elapsed_seconds"], capture["distance_m"],

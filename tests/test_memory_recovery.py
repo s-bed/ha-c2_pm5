@@ -172,7 +172,45 @@ class MemoryRecoveryTests(IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(len(self.manager.list_workouts()), 1)
 
-    async def test_failed_and_unsupported_reads_retry_only_on_new_connection(self):
+    async def test_checks_memory_again_after_workout_without_reconnecting(self):
+        record = None
+
+        async def read_latest(_coordinator):
+            if record is None:
+                raise HomeAssistantError("The PM5 reports no latest record")
+            return record
+
+        self.read.side_effect = read_latest
+        self.connect(early_idle=True)
+        await self.settle()
+        self.read.assert_awaited_once()
+        self.assertFalse(self.manager.list_workouts())
+
+        # The PM reports a workout state but no usable live distance or summary.
+        self.status(1)
+        await self.settle()
+        self.read.assert_awaited_once()
+        self.assertFalse(self.coordinator.recorder.recording)
+
+        # The ended workout only becomes the latest memory record once logged.
+        for state in (10, 11):
+            self.status(state)
+            await self.settle()
+            self.read.assert_awaited_once()
+        record = self.read.return_value
+        self.status(12)
+        await self.settle()
+        [row] = self.manager.list_workouts()
+        self.assertEqual(row["summary_source"], "memory")
+        self.assertEqual(row["distance_m"], 159)
+        self.assertEqual(self.read.await_count, 2)
+
+        for state in (12, 13, 0):
+            self.status(state)
+        await self.settle()
+        self.assertEqual(self.read.await_count, 2)
+
+    async def test_failed_and_unsupported_reads_do_not_repeat_while_idle(self):
         self.read.side_effect = [
             HomeAssistantError("PM5 cannot read the log"),
             {"address": 1, "length": 1, "record_hex": "00"},

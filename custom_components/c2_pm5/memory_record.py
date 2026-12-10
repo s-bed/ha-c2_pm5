@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 _WORKOUT_TYPES = {1: "Just Row", 3: "Fixed distance", 5: "Fixed time"}
+_BLUETOOTH_VERIFIED_TYPES = {1, 3}
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +22,7 @@ class StoredWorkout:
 def decode_stored_workout(
     response: dict, *, allow_usb_candidates: bool = False
 ) -> StoredWorkout:
-    """Decode Just Row, or also try USB-only layouts for offline comparison."""
+    """Decode Just Row and fixed-distance records, with fixed time for offline comparison."""
     if not isinstance(response, dict) or not isinstance(response.get("record_hex"), str):
         raise ValueError("Expected the probe response object with length and record_hex")
     record = bytes.fromhex(response["record_hex"])
@@ -35,7 +36,9 @@ def decode_stored_workout(
     if len(record) < 50 or record[0] != 0x95 or record[18:20] != b"\x96\x00":
         raise ValueError("Unrecognized PM5 workout header")
     workout_type = _WORKOUT_TYPES.get(record[1])
-    if workout_type is None or (record[1] != 1 and not allow_usb_candidates):
+    if workout_type is None or (
+        record[1] not in _BLUETOOTH_VERIFIED_TYPES and not allow_usb_candidates
+    ):
         raise ValueError("Unsupported PM5 memory workout type")
 
     # The header carries the split count in the low four bits. The totals

@@ -32,6 +32,14 @@ _RECONNECT_GRACE_SECONDS = 90
 _DISTANCE_TOLERANCE_M = 2
 # Leave headroom above rowing speeds when status packets were lost before the finish.
 _MAX_DISTANCE_PER_MISSING_SECOND = 15
+_MEMORY_WORKOUT_TYPES = {
+    "Just Row": "Just Row",
+    WORKOUT_TYPE[0]: "Just Row",
+    WORKOUT_TYPE[1]: "Just Row",
+    "Fixed distance": "Fixed distance",
+    WORKOUT_TYPE[2]: "Fixed distance",
+    WORKOUT_TYPE[3]: "Fixed distance",
+}
 
 _STATUS_FIELDS = {
     "0032": {
@@ -91,9 +99,13 @@ def matches_memory_totals(
     )
 
 
-def compatible_memory_workout_type(workout_type: str | None) -> bool:
-    """The supported memory layout is Just Row; older tracks can lack a type."""
-    return workout_type in (None, "Just Row", WORKOUT_TYPE[0], WORKOUT_TYPE[1])
+def matches_memory_workout_type(first: str | None, second: str | None) -> bool:
+    """Match the memory and live labels, allowing older tracks without a type."""
+    first_type = _MEMORY_WORKOUT_TYPES.get(first) if first is not None else None
+    second_type = _MEMORY_WORKOUT_TYPES.get(second) if second is not None else None
+    return (first_type is not None or second_type is not None) and (
+        first is None or second is None or first_type == second_type
+    )
 
 
 def _recent_end_minute(key: tuple[int, int], now: float, zone: ZoneInfo) -> int | None:
@@ -211,7 +223,7 @@ class WorkoutRecorder:
         # A live finish can still be awaiting additional metrics. Let the
         # normal recording path save it with its full precision.
         if any(
-            compatible_memory_workout_type(row.metadata.get("workout_type"))
+            matches_memory_workout_type(stored.workout_type, row.metadata.get("workout_type"))
             and matches_memory_totals(stored.duration_s, stored.distance_m, row.elapsed, row.distance)
             for row in self._pending_for_minute((date, time))
         ):

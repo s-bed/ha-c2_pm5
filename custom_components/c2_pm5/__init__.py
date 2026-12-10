@@ -158,13 +158,13 @@ class PM5Coordinator(DataUpdateCoordinator[PM5State]):
             or not self.session.supports_memory_reads
         ):
             return
-        # Keep the completed task until disconnect, including when the PM
-        # reports an empty log or an unsupported record.
-        if self._memory_check is not None and self._memory_check.done():
-            return
         if not memory_probe.is_idle(self):
+            # A workout can change the latest record without reconnecting.
             self._cancel_memory_check()
-        elif self._memory_check is None:
+            return
+        # Workout end and Terminate can still expose the previous row. Wait
+        # for Logged, Rearm or Wait to begin before checking again.
+        if self._memory_check is None and self.session._workout_state_raw in (0, 12, 13):
             self._memory_check = self.hass.async_create_task(
                 self._recover_latest(),
                 f"Check PM5 workout memory {self.address}",

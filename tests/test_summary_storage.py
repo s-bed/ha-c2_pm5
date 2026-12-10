@@ -62,9 +62,9 @@ class SummaryStorageTests(IsolatedAsyncioTestCase):
             "samples": [{"timestamp": start + duration, "distance_m": distance, "heart_rate_bpm": 112}],
         }
 
-    def recover_memory(self, duration=120.0, distance=500, address=4096):
+    def recover_memory(self, duration=120.0, distance=500, address=4096, *, workout_type="Just Row"):
         stored = StoredWorkout(
-            workout_type="Just Row", pm_time=datetime(2026, 11, 21, 19, 27),
+            workout_type=workout_type, pm_time=datetime(2026, 11, 21, 19, 27),
             duration_s=duration, distance_m=distance, splits=1, record_address=address,
         )
         recorder = WorkoutRecorder(
@@ -205,6 +205,21 @@ class SummaryStorageTests(IsolatedAsyncioTestCase):
             [workout["workout_type"] for workout in self.manager.list_workouts()],
             ["Fixed distance (splits)", "Just Row"],
         )
+
+    async def test_fixed_distance_memory_replay_and_live_summary_share_one_row(self):
+        self.recover_memory(workout_type="Fixed distance")
+        await self.hass.async_block_till_done()
+        [recovered] = self.manager.list_workouts()
+        await self.manager.async_keep_workout(recovered["workout_id"])
+        self.recover_memory(workout_type="Fixed distance")
+        live = self.summary(120.06, 500)
+        live["workout_type"] = "Fixed distance (splits)"
+        self.manager.record(live)
+        await self.hass.async_block_till_done()
+        [row] = self.manager.list_workouts()
+        self.assertEqual(row["workout_id"], recovered["workout_id"])
+        self.assertEqual(row["status"], "kept_local")
+        self.assertEqual(row["elapsed_seconds"], 120.06)
 
     async def test_memory_before_live_summary_keeps_resolved_track_and_precise_totals(self):
         capture = self.capture()
