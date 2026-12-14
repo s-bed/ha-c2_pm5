@@ -27,7 +27,7 @@ SIGNAL_WORKOUT_UPDATED = f"{DOMAIN}_workout_updated"
 # Device availability / reconnect behavior
 DEVICE_STALE_SECONDS = 30
 DEFAULT_IDLE_DISCONNECT_MINUTES = 5
-IDLE_DISCONNECT_COOLDOWN_SECONDS = 90
+IDLE_DISCONNECT_COOLDOWN_SECONDS = 4 * 60  # allow the PM5's own sleep timer to expire
 
 # GATT characteristics
 BASE_UUID_FMT = "ce06{short:04x}-43e5-11e4-916c-0800200c9a66"

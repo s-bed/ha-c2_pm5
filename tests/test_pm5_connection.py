@@ -7,7 +7,11 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from custom_components.c2_pm5 import pm5_ble
-from custom_components.c2_pm5.const import DEVICE_STALE_SECONDS
+from custom_components.c2_pm5.const import (
+    CSAFE_PM_TERMINATE_WORKOUT_CONTENTS,
+    DEVICE_STALE_SECONDS,
+    IDLE_DISCONNECT_COOLDOWN_SECONDS,
+)
 
 
 class PM5ConnectionTests(IsolatedAsyncioTestCase):
@@ -193,6 +197,35 @@ class PM5ConnectionTests(IsolatedAsyncioTestCase):
                 await listener
         self.assertTrue(any("PM5 BLE teardown complete" in message for message in log.output))
         self.assertFalse(self.session.is_connected)
+
+    async def test_sleep_window_starts_when_idle_disconnect_finishes(self):
+        client = self.mock_connection()
+        now = 1000
+
+        async def disconnect():
+            nonlocal now
+            now += 30  # a slow proxy consumes none of the PM5's sleep window
+            client.is_connected = False
+
+        client.disconnect.side_effect = disconnect
+        with patch.object(pm5_ble, "time", SimpleNamespace(monotonic=lambda: now)):
+            await self.session._connect_and_listen()
+            self.assertEqual(
+                self.session._reconnect_after, now + IDLE_DISCONNECT_COOLDOWN_SECONDS
+            )
+            now += 120
+            self.ad.time = now
+            self.session._refresh_availability()
+            self.assertFalse(self.session.is_discoverable)
+
+    async def test_terminate_can_exit_a_logged_workout(self):
+        self.session._client = Mock()
+        self.session._workout_state_raw = 12
+        with patch.object(self.session, "_send_csafe_frame", new_callable=AsyncMock) as send:
+            self.assertTrue(await self.session._terminate_workout())
+        send.assert_awaited_once_with(
+            pm5_ble.build_csafe_standard_frame(CSAFE_PM_TERMINATE_WORKOUT_CONTENTS)
+        )
 
     async def test_disconnect_error_is_logged_without_a_success_message(self):
         client = self.mock_connection()

@@ -93,18 +93,47 @@ class IdleDisconnectTests(IsolatedAsyncioTestCase):
 
     async def test_watchdog_disconnects_at_five_idle_minutes_by_default(self):
         idle = asyncio.Event()
-        self.session._last_active_monotonic = 60
-        clock = SimpleNamespace(monotonic=Mock(side_effect=[359, 360]))
+        status = bytearray(19)
+        status[3:6] = (1200).to_bytes(3, "little")
+        status[8:10] = bytes((1, 1))  # workout and rowing both report active
+        now = 60
+
+        async def repeat_status(_delay):
+            nonlocal now
+            self.assertLessEqual(tick.await_count, 2)
+            now = 358 + tick.await_count
+            self.session._handle_0031("", status)
 
         with (
-            patch.object(pm5_ble, "time", clock),
-            patch.object(pm5_ble.asyncio, "sleep", new_callable=AsyncMock) as tick,
+            patch.object(pm5_ble, "time", SimpleNamespace(monotonic=lambda: now)),
+            patch.object(pm5_ble.asyncio, "sleep", side_effect=repeat_status) as tick,
             self.assertLogs(pm5_ble.__name__, "WARNING"),
         ):
+            self.session._handle_0031("", status)
             await self.session._idle_watchdog(idle)
 
         self.assertTrue(idle.is_set())
         self.assertEqual(tick.await_count, 2)
+
+    async def test_distance_progress_refreshes_idle_timer_after_interval_reset(self):
+        status = bytearray(19)
+        status[8:10] = bytes((5, 1))
+        clock = SimpleNamespace(monotonic=Mock(return_value=60))
+
+        with patch.object(pm5_ble, "time", clock):
+            status[3:6] = (1200).to_bytes(3, "little")
+            self.session._handle_0031("", status)
+            self.assertEqual(self.session._last_active_monotonic, 60)
+
+            clock.monotonic.return_value = 90
+            status[3:6] = bytes(3)
+            self.session._handle_0031("", status)
+            self.assertEqual(self.session._last_active_monotonic, 60)
+
+            clock.monotonic.return_value = 95
+            status[3] = 10
+            self.session._handle_0031("", status)
+            self.assertEqual(self.session._last_active_monotonic, 95)
 
     async def test_watchdog_applies_setting_change_to_existing_connection(self):
         idle = asyncio.Event()

@@ -74,6 +74,8 @@ If the device is not discovered automatically:
 
 The FIT activity includes rowing time, distance, pace, stroke rate, power, calories, and heart-rate samples when the PM5 reports them. Heart-rate gaps remain empty. Recordings are saved in Home Assistant and survive restarts.
 
+When two entries match the same PM5 workout, Workout history shows the copy with heart rate by default. Choose **Show duplicates** to see the other copy and download its FIT file.
+
 Programmed PM5 intervals are recorded as one workout through work and rest. If a session was saved as separate rows, select a **Ready to upload** entry and choose **Combine intervals**. Review the preselected entries from that day and mark any overlapping duplicate **Already included**. If distinct intervals have overlapping timestamps, **Use interval order for overlapping timestamps** keeps their recorded durations and places them in start-time order. The combined workout stores one FIT lap per counted interval and preserves the observed gaps as rest. Entries marked **Kept locally** are excluded.
 
 For newly registered entities, Home Assistant enables sensors for saved workout metrics by default. You can enable additional sensors such as battery level, drag factor, and interval diagnostics from the PM5 device page. Workout recording uses Bluetooth data directly and works with any sensor selection.
@@ -117,12 +119,7 @@ This ensures:
 
 ### Battery Conservation
 
-The PM5 runs on batteries and Bluetooth connections will keep the device awake.
-
-After finishing your session, it's best to manually disable the App Connection on the PM5.
-- Press **Menu**
-- Select **Connect**
-- Select **Disconnect app**
+The Bluetooth connection can keep the PM5 awake. The integration disconnects automatically after the idle timeout so you can leave the workout screen open when you finish.
 
 ---
 
@@ -130,15 +127,7 @@ After finishing your session, it's best to manually disable the App Connection o
 
 The idle disconnect timeout defaults to **5 minutes**. To change it, go to **Settings → Devices & services → Devices**, open your PM5, and set **Idle disconnect timeout** under **Configuration**. Each monitor has its own setting, from 1 to 60 minutes.
 
-If a workout is left running and the machine becomes idle:
-
-- The integration detects prolonged inactivity
-- It *attempts* to safely terminate the workout
-- A short grace period allows final workout summaries to be received
-- The integration disconnects long enough for the PM5 to enter sleep
-
-
-**Important:** While waiting for the PM5 to sleep, new Bluetooth connections are intentionally blocked.
+When the distance stops increasing, the integration starts counting toward the idle timeout. At the timeout, it asks the PM5 to exit a running or logged workout and gives the monitor time to send any final workout summaries. After disconnecting, the integration waits four minutes before it will reconnect on a fresh Bluetooth advertisement. The PM5 can use this interval to power itself down.
 
 ---
 

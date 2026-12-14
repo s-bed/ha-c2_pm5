@@ -259,6 +259,7 @@ class PM5BleSession:
         self.supports_memory_reads = False
         self._reconnect_after: float = 0.0
         self._last_active_monotonic: float | None = None
+        self._last_distance_dm = 0
         self._unsub_adv: CALLBACK_TYPE | None = None
         self._workout_state_raw: int | None = None
         self._last_screen_status: tuple[int, int, int] | None = None
@@ -422,9 +423,10 @@ class PM5BleSession:
             return dev
         raise PM5Unavailable(f"PM5 not found in scanner cache: {self.address}")
 
-    def _workout_looks_active(self) -> bool:
-        """Return whether the PM5 reports work, a pause or an interval rest."""
-        return self._workout_state_raw in range(1, 10)
+    def _can_terminate_workout(self) -> bool:
+        """Return whether the PM5 can exit a running or logged workout."""
+        # CSAFE also allows Terminate from Logged to leave the results screen.
+        return self._workout_state_raw in range(1, 10) or self._workout_state_raw == 12
 
     # ---------- CSAFE ----------
 
@@ -715,7 +717,7 @@ class PM5BleSession:
         ) < TERMINATE_RATE_LIMIT_SECONDS:
             return False
 
-        if not self._workout_looks_active():
+        if not self._can_terminate_workout():
             return False
 
         frame = build_csafe_standard_frame(CSAFE_PM_TERMINATE_WORKOUT_CONTENTS)
@@ -726,7 +728,7 @@ class PM5BleSession:
                 now - self._last_terminate_attempt_monotonic
             ) < TERMINATE_RATE_LIMIT_SECONDS:
                 return False
-            if not self._workout_looks_active():
+            if not self._can_terminate_workout():
                 return False
 
             self._last_terminate_attempt_monotonic = now
@@ -898,6 +900,7 @@ class PM5BleSession:
         try:
             # Reset idle tracking on connect
             self._last_active_monotonic = time.monotonic()
+            self._last_distance_dm = 0
             self._workout_state_raw = None
             self._last_screen_status = None
             self._set_available(True)
@@ -995,7 +998,11 @@ class PM5BleSession:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
 
-            if idle_disconnect.is_set() and not self._stop.is_set():
+            if (
+                idle_disconnect.is_set()
+                and not self._stop.is_set()
+                and not disconnected.is_set()
+            ):
                 try:
                     terminated = has_csafe_rx and await self._terminate_workout()
                 except Exception:
@@ -1008,15 +1015,6 @@ class PM5BleSession:
                 # Give PM a moment to emit end-of-workout summaries (0039/003A)
                 if terminated and not self._stop.is_set():
                     await asyncio.sleep(TERMINATE_GRACE_SECONDS)
-
-                self._reconnect_after = (
-                    time.monotonic() + IDLE_DISCONNECT_COOLDOWN_SECONDS
-                )
-                _LOGGER.debug(
-                    "Waiting for a new PM5 advertisement after the %ss sleep cooldown (%s)",
-                    IDLE_DISCONNECT_COOLDOWN_SECONDS,
-                    self.address,
-                )
 
         finally:
             if self._stop.is_set():
@@ -1034,7 +1032,7 @@ class PM5BleSession:
 
             self._cancel_pending_csafe()
 
-            self._client = None  # break reference cycles ASAP
+            self._client = None  # ignore any late notifications from this link
 
             for uuid in subscriptions:
                 try:
@@ -1064,6 +1062,20 @@ class PM5BleSession:
                     _LOGGER.info(
                         "PM5 BLE teardown complete (%s) in %.1fs (%s)",
                         self.address, elapsed, reason,
+                    )
+            finally:
+                # Start the cooldown after teardown so the PM5 gets the full
+                # sleep window with the Bluetooth connection released.
+                if idle_disconnect.is_set() and not self._stop.is_set():
+                    self._reconnect_after = (
+                        time.monotonic() + IDLE_DISCONNECT_COOLDOWN_SECONDS
+                    )
+                    self._set_available(False)
+                    _LOGGER.debug(
+                        "Waiting for a new PM5 advertisement after the %ss sleep "
+                        "cooldown (%s)",
+                        IDLE_DISCONNECT_COOLDOWN_SECONDS,
+                        self.address,
                     )
 
     # ---------- Notification Parsers ----------
@@ -1140,7 +1152,8 @@ class PM5BleSession:
             return
 
         elapsed_time_s = u24_le(b, 0) / 100.0
-        distance_m = u24_le(b, 3) / 10.0
+        distance_dm = u24_le(b, 3)
+        distance_m = distance_dm / 10.0
         workout_type_raw = b[6]
         workout_type = try_lookup(
             self.address, "workout type", WORKOUT_TYPE, workout_type_raw
@@ -1191,9 +1204,11 @@ class PM5BleSession:
         # Track workout state for terminate gating
         self._workout_state_raw = workout_state_raw
 
-        # Treat rowing "Active" as activity
-        if rowing_state_raw == 1:
+        # The PM5 can keep reporting Active after progress stops. A new
+        # interval may reset distance, so compare with the previous packet.
+        if distance_dm > self._last_distance_dm:
             self._last_active_monotonic = time.monotonic()
+        self._last_distance_dm = distance_dm
 
         self.on_data(
             PM5Data(
