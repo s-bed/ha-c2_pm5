@@ -117,12 +117,7 @@ This ensures:
 
 ### Battery Conservation
 
-The PM5 runs on batteries and Bluetooth connections will keep the device awake.
-
-After finishing your session, it's best to manually disable the App Connection on the PM5.
-- Press **Menu**
-- Select **Connect**
-- Select **Disconnect app**
+The Bluetooth connection can keep the PM5 awake. The integration disconnects automatically after the idle timeout so you can leave the workout screen open when you finish.
 
 ---
 
@@ -130,15 +125,7 @@ After finishing your session, it's best to manually disable the App Connection o
 
 The idle disconnect timeout defaults to **5 minutes**. To change it, go to **Settings → Devices & services → Devices**, open your PM5, and set **Idle disconnect timeout** under **Configuration**. Each monitor has its own setting, from 1 to 60 minutes.
 
-If a workout is left running and the machine becomes idle:
-
-- The integration detects prolonged inactivity
-- It *attempts* to safely terminate the workout
-- A short grace period allows final workout summaries to be received
-- The integration disconnects long enough for the PM5 to enter sleep
-
-
-**Important:** While waiting for the PM5 to sleep, new Bluetooth connections are intentionally blocked.
+When the distance stops increasing, the integration starts counting toward the idle timeout. At the timeout, it asks the PM5 to exit a running or logged workout and gives the monitor time to send any final workout summaries. After disconnecting, the integration waits four minutes before it will reconnect on a fresh Bluetooth advertisement. The PM5 can use this interval to power itself down.
 
 ---
 
