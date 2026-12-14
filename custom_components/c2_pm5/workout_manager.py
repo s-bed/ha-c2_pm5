@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -110,6 +111,67 @@ def _matches_capture(capture: dict, summary: dict) -> bool:
         and capture["end_time"] > latest_end - duration
         and capture["start_time"] < earliest_end
     )
+
+
+def _matches_history_duplicate(first: dict, second: dict) -> bool:
+    if not overlapping_workouts(first, second):
+        return False
+    first_type, second_type = first.get("workout_type"), second.get("workout_type")
+    if (
+        first_type and second_type and first_type != second_type
+        and not matches_memory_workout_type(first_type, second_type)
+    ):
+        return False
+    first_key, second_key = _summary_identity(first), _summary_identity(second)
+    if first_key and second_key:
+        first_record = first.get("pm5_memory_address")
+        second_record = second.get("pm5_memory_address")
+        return (
+            first_key[:3] == second_key[:3]
+            and (first_record is None or second_record is None or first_record == second_record)
+            and matches_memory_totals(
+                first["elapsed_seconds"], first["distance_m"],
+                second["elapsed_seconds"], second["distance_m"],
+            )
+        )
+    if first_key and first.get("summary_only") and _matches_capture(second, first):
+        return True
+    if second_key and second.get("summary_only") and _matches_capture(first, second):
+        return True
+    # Unlogged copies may lose the last few live packets. Require close
+    # agreement on both time range and totals before hiding either row.
+    return (
+        abs(first["start_time"] - second["start_time"]) <= 5
+        and abs(first["end_time"] - second["end_time"]) <= 5
+        and abs(first["elapsed_seconds"] - second["elapsed_seconds"]) <= 2
+        and abs(first["distance_m"] - second["distance_m"]) <= 2
+    )
+
+
+def history_duplicates(workouts: list[dict]) -> dict[str, str]:
+    """Map copies without heart rate to a matching workout on the same PM5."""
+    with_heart_rate = defaultdict(list)
+    without_heart_rate = []
+    for workout in workouts:
+        if workout.get("combined_sources"):
+            continue
+        if workout.get("heart_rate_sample_count") or any(
+            workout.get(field) not in (None, 0, 255)
+            for field in ("avg_heart_rate_bpm", "min_heart_rate_bpm", "max_heart_rate_bpm")
+        ):
+            with_heart_rate[workout["address"].upper()].append(workout)
+        else:
+            without_heart_rate.append(workout)
+
+    duplicates = {}
+    for workout in without_heart_rate:
+        matches = [
+            row for row in with_heart_rate.get(workout["address"].upper(), ())
+            if _matches_history_duplicate(workout, row)
+        ]
+        if len(matches) == 1:
+            duplicates[workout["workout_id"]] = matches[0]["workout_id"]
+    return duplicates
 
 
 def _with_track(capture: dict, summary: dict, workout_id: str) -> dict:

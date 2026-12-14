@@ -147,7 +147,12 @@ class Concept2Panel extends HTMLElement {
           <p id="heart-hint" class="notice muted" hidden>Pair your heart-rate strap with the PM5 to include heart rate in the recording.</p>
         </section>
         <section aria-labelledby="history-heading">
-          <h2 id="history-heading">Workout history</h2>
+          <div class="section-header">
+            <h2 id="history-heading">Workout history</h2>
+            <button type="button" id="toggle-duplicates" aria-controls="workout-list" aria-pressed="false" hidden>
+              Show duplicates
+            </button>
+          </div>
           <p id="history-notice" class="notice muted" role="status">Loading saved workouts…</p>
           <div class="history">
             <ul id="workout-list" class="card" aria-label="Saved workouts" hidden></ul>
@@ -161,6 +166,7 @@ class Concept2Panel extends HTMLElement {
     this._accounts = [];
     this._accountSelections = new Map();
     this._historyRevision = 0;
+    this._showDuplicates = false;
     this._workoutId = new URLSearchParams(window.location.search).get("workout");
     this._lastHistoryRefresh = 0;
     this._ref("menu").addEventListener("click", () => {
@@ -169,6 +175,10 @@ class Concept2Panel extends HTMLElement {
     this._ref("monitor-picker").addEventListener("change", (event) => {
       this._deviceAddress = event.target.value;
       this._renderMonitor();
+    });
+    this._ref("toggle-duplicates").addEventListener("click", () => {
+      this._showDuplicates = !this._showDuplicates;
+      this._renderWorkouts();
     });
   }
 
@@ -235,9 +245,6 @@ class Concept2Panel extends HTMLElement {
       this._workouts = response.workouts;
       this._accounts = response.garmin_accounts;
       this._garminUploadAvailable = response.garmin_upload_available;
-      if (!this._workouts.some((workout) => workout.workout_id === this._workoutId)) {
-        this._workoutId = this._workouts[0]?.workout_id;
-      }
       if (this.isConnected) this._renderWorkouts();
     } catch (error) {
       this._historyError = errorMessage(error);
@@ -317,10 +324,28 @@ class Concept2Panel extends HTMLElement {
     });
   }
 
+  _withoutDuplicates() {
+    const availableIds = new Set(this._workouts.map(({ workout_id }) => workout_id));
+    return this._workouts.filter(({ duplicate_of }) => !availableIds.has(duplicate_of));
+  }
+
   _renderWorkouts() {
     const list = this._ref("workout-list");
-    list.hidden = this._workouts.length === 0;
-    list.replaceChildren(...this._workouts.map((workout) => {
+    const toggle = this._ref("toggle-duplicates");
+    const preferred = this._withoutDuplicates();
+    toggle.hidden = preferred.length === this._workouts.length;
+    if (toggle.hidden) this._showDuplicates = false;
+    toggle.textContent = this._showDuplicates ? "Hide duplicates" : "Show duplicates";
+    toggle.setAttribute("aria-pressed", String(this._showDuplicates));
+    const visible = this._showDuplicates ? this._workouts : preferred;
+    if (!visible.some(({ workout_id }) => workout_id === this._workoutId)) {
+      const selected = this._workouts.find(({ workout_id }) => workout_id === this._workoutId);
+      const kept = visible.find(({ workout_id }) => workout_id === selected?.duplicate_of);
+      this._workoutId = kept?.workout_id ?? visible[0]?.workout_id;
+      this._intervalSelection = null;
+    }
+    list.hidden = visible.length === 0;
+    list.replaceChildren(...visible.map((workout) => {
       const id = workout.workout_id;
       const row = button("", () => this._selectWorkout(id), "workout-row");
       row.dataset.workoutId = id;
@@ -330,6 +355,7 @@ class Concept2Panel extends HTMLElement {
       const label = WORKOUT_STATUS[workout.status];
       if (label) title.append(displayStatus(label, workout.status));
       const totals = [number(workout.distance_m, "m"), duration(workout.elapsed_seconds)];
+      if (this._showDuplicates && workout.duplicate_of) totals.push("Duplicate without heart rate");
       row.append(title, element("span", totals.join(" · "), "muted"));
       const item = element("li");
       item.append(row);

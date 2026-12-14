@@ -2,6 +2,7 @@
 
 ## 2026.11.1
 
+- Show the copy with heart rate when a duplicate workout is detected. Use **Show duplicates** in Workout history to reveal the other copy.
 - Let the PM5 power itself down when a workout is left on screen. Measure inactivity from distance progress, exit the workout after the idle timeout, and wait four minutes after disconnecting before reconnecting.
 - Send FIT uploads from the Garmin Connect activity directory and include rest gaps in combined FIT lap elapsed times.
 - Save programmed PM5 intervals as one workout through work and rest. Combine separately recorded **Ready to upload** intervals from Workout history into one FIT activity with laps and the observed rest gaps.

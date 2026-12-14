@@ -8,7 +8,7 @@ from uuid import UUID
 from .const import CONF_GARMIN_ACCOUNT, DOMAIN
 from .garmin_upload import GARMIN_UPLOAD_ACTION, list_garmin_accounts
 from .schema_compat import vol
-from .workout_manager import WorkoutError
+from .workout_manager import WorkoutError, history_duplicates
 
 PANEL_PATH = "concept2-pm5"
 PANEL_ELEMENT = "c2-pm5-panel"
@@ -44,9 +44,12 @@ async def async_setup_panel(hass, get_devices, manager) -> None:
     @websocket_api.async_response
     async def list_workouts(hass, connection, message):
         workouts = manager.list_workouts()
+        duplicates = history_duplicates(workouts)
         for workout in workouts:
             options = manager.workout_options(workout["address"])
             workout["default_garmin_account"] = options.get(CONF_GARMIN_ACCOUNT)
+            if workout["workout_id"] in duplicates:
+                workout["duplicate_of"] = duplicates[workout["workout_id"]]
         connection.send_result(
             message["id"],
             {

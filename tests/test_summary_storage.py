@@ -13,7 +13,11 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.c2_pm5 import PM5Coordinator
 from custom_components.c2_pm5.memory_record import StoredWorkout
-from custom_components.c2_pm5.workout_manager import WorkoutError, WorkoutManager
+from custom_components.c2_pm5.workout_manager import (
+    WorkoutError,
+    WorkoutManager,
+    history_duplicates,
+)
 from custom_components.c2_pm5.workout_recorder import WorkoutRecorder
 
 
@@ -346,6 +350,48 @@ class SummaryStorageTests(IsolatedAsyncioTestCase):
             self.assertNotIn(field, endpoint)
         self.assertEqual(messages["session_mesgs"][0]["avg_heart_rate"], 120)
         self.assertEqual(messages["lap_mesgs"][0]["total_elapsed_time"], 120)
+
+    async def test_history_prefers_the_duplicate_with_heart_rate_after_restart(self):
+        captured = self.capture()
+        duplicate = self.capture(duration=99.5, distance=399.5)
+        duplicate["heart_rate_sample_count"] = 0
+        duplicate["samples"][0].pop("heart_rate_bpm")
+        self.manager.record(captured)
+        self.manager.record(duplicate)
+        await self.hass.async_block_till_done()
+
+        self.manager = WorkoutManager(self.hass)
+        await self.manager.async_initialize()
+        rows = self.manager.list_workouts()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            history_duplicates(rows), {duplicate["workout_id"]: captured["workout_id"]}
+        )
+        self.assertEqual((await self.manager.async_export(duplicate["workout_id"]))[8:12], b".FIT")
+
+    async def test_history_keeps_distinct_or_ambiguous_workouts_visible(self):
+        captured = self.capture(duration=120, distance=500)
+        without_heart_rate = self.summary()
+        without_heart_rate.pop("avg_heart_rate_bpm")
+        other_monitor = dict(without_heart_rate, address="11:22:33:44:55:66")
+        consecutive = dict(
+            without_heart_rate, start_time=self.now, end_time=self.now + 120,
+        )
+        for other in (other_monitor, consecutive):
+            self.assertEqual(history_duplicates([captured, other]), {})
+        second_track = dict(captured, workout_id=str(uuid4()))
+        self.assertEqual(history_duplicates([captured, second_track, without_heart_rate]), {})
+        self.assertEqual(history_duplicates([without_heart_rate]), {})
+
+        logged = self.summary()
+        logged["pm5_memory_address"] = 1024
+        without_heart_rate["pm5_memory_address"] = 2048
+        self.assertEqual(history_duplicates([logged, without_heart_rate]), {})
+        without_heart_rate["pm5_memory_address"] = logged["pm5_memory_address"]
+        self.assertEqual(
+            history_duplicates([logged, without_heart_rate]),
+            {without_heart_rate["workout_id"]: logged["workout_id"]},
+        )
 
     async def test_reconcile_saved_partial_preserves_samples_and_review(self):
         capture = self.capture()
